@@ -11,6 +11,7 @@ export interface McpServerConfig {
   env?: Record<string, string>;
   url?: string;
   disabled?: boolean;
+  alwaysLoad?: boolean;
 }
 
 export interface McpProbeResult {
@@ -40,7 +41,7 @@ function cacheKey(serverName: string, config: McpServerConfig, cwd: string): str
   return crypto.createHash('sha1').update(raw).digest('hex');
 }
 
-function measureTools(tools: Array<{ name?: unknown; description?: unknown; inputSchema?: unknown }>): {
+function measureTools(tools: Array<{ name?: unknown; description?: unknown; inputSchema?: unknown; _meta?: unknown }>): {
   tokens: number;
   info: McpToolInfo[];
 } {
@@ -58,6 +59,7 @@ function measureTools(tools: Array<{ name?: unknown; description?: unknown; inpu
       name,
       tokens: tok,
       descriptionLength: desc.length,
+      alwaysLoad: (t._meta as Record<string, unknown> | undefined)?.['anthropic/alwaysLoad'] === true || undefined,
     });
   }
 
@@ -219,7 +221,7 @@ function resolveCommandForPlatform(
         try {
           const msg = JSON.parse(trimmed) as {
             id?: number;
-            result?: { tools?: Array<{ name?: unknown; description?: unknown; inputSchema?: unknown }> };
+            result?: { tools?: Array<{ name?: unknown; description?: unknown; inputSchema?: unknown; _meta?: unknown }> };
             error?: { message?: string };
           };
           if (msg.id === 2) {

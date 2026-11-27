@@ -117,6 +117,7 @@ export const EN_CATALOG: TranslationCatalog = {
     stack: 'Stack',
     noneDetected: 'none detected',
     agentLens: 'Agent Lens',
+    mcpDeferred: 'MCP tool search: ~{tokens} tokens of tool schemas deferred (loaded on demand)',
     healthScore: 'Health Score',
     activeStartupTax: 'Active Startup Tax',
     alreadySaved: 'Already Saved',

@@ -117,6 +117,7 @@ export const TR_CATALOG: DeepPartial<TranslationCatalog> = {
     stack: 'Stack',
     noneDetected: 'tespit edilmedi',
     agentLens: 'Ajan Görünümü',
+    mcpDeferred: 'MCP tool search: ~{tokens} token araç şeması ertelendi (gerektiğinde yüklenir)',
     healthScore: 'Sağlık Puanı',
     activeStartupTax: 'Aktif Başlangıç Yükü',
     alreadySaved: 'Halihazırda Tasarruf',

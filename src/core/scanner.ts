@@ -34,6 +34,8 @@ const SKIP_DIRS = new Set([
 
 const ANTIGRAVITY_RULE_BYTE_CAP = 24_000;
 const MCP_SERVER_ESTIMATED_TOKENS = 800;
+// shortcut: unprobed servers have unknown tool names; assume ~10 names at ~8 tokens. Probe for real numbers.
+const MCP_SERVER_DEFERRED_ESTIMATE = 80;
 
 export interface ScanOptions {
   workspaceRoot: string;
@@ -393,6 +395,8 @@ function scanMcpConfigFile(
       meta: {
         description: 'Estimated MCP tool schema overhead (~800 tokens/server)',
         estimated: true,
+        alwaysLoad: typeof cfg?.alwaysLoad === 'boolean' ? cfg.alwaysLoad : undefined,
+        deferredTokens: MCP_SERVER_DEFERRED_ESTIMATE,
       },
     });
     if (enabled) {
@@ -798,23 +802,67 @@ function lensApplies(agentLens: AgentKind | 'all', item: ContextItem): boolean {
   return item.agent === agentLens;
 }
 
-function buildLensesAndAttention(items: ContextItem[]): {
+/**
+ * Claude Code's ENABLE_TOOL_SEARCH, from the shell env or settings files (local > project > user).
+ * shortcut: ignores model/provider fallbacks (pre-Opus-4 models, Azure Foundry load everything upfront).
+ */
+function resolveClaudeToolSearch(homeDir: string, workspaceRoot: string): string | undefined {
+  if (process.env.ENABLE_TOOL_SEARCH !== undefined) return process.env.ENABLE_TOOL_SEARCH;
+  const files = [
+    path.join(workspaceRoot, '.claude', 'settings.local.json'),
+    path.join(workspaceRoot, '.claude', 'settings.json'),
+    path.join(homeDir, '.claude', 'settings.json'),
+  ];
+  for (const f of files) {
+    const raw = safeReadText(f);
+    const val = raw ? parseJsonc<{ env?: Record<string, unknown> }>(raw)?.env?.ENABLE_TOOL_SEARCH : undefined;
+    if (val !== undefined) return String(val);
+  }
+  return undefined;
+}
+
+/** Whether Claude Code defers MCP schemas, given ENABLE_TOOL_SEARCH and the upfront MCP total. */
+export function claudeDefersMcp(toolSearch: string | undefined, upfrontMcpTokens: number): boolean {
+  const v = (toolSearch ?? '').trim().toLowerCase();
+  if (v === 'false') return false;
+  const auto = /^auto(?::(\d+(?:\.\d+)?))?$/.exec(v);
+  if (auto) {
+    const pct = auto[1] !== undefined ? Number(auto[1]) : 10;
+    return upfrontMcpTokens >= (pct / 100) * 200_000;
+  }
+  return true; // unset, 'true' or unknown values: deferred by default
+}
+
+function buildLensesAndAttention(items: ContextItem[], claudeToolSearch?: string): {
   agentLenses: Record<string, AgentLensSummary>;
   attention: AttentionMetrics;
 } {
   const lenses: Array<AgentKind | 'all'> = ['all', 'antigravity', 'claude', 'cursor', 'copilot'];
   const agentLenses: Record<string, AgentLensSummary> = {};
+  const isDeferrable = (item: ContextItem) =>
+    item.category === 'mcp' && item.meta?.deferredTokens !== undefined && item.meta.alwaysLoad !== true;
+  const claudeUpfrontMcp = items
+    .filter((i) => i.enabled && lensApplies('claude', i) && isDeferrable(i))
+    .reduce((acc, i) => acc + i.startupTokens, 0);
+  const claudeDefers = claudeDefersMcp(claudeToolSearch, claudeUpfrontMcp);
 
   for (const lens of lenses) {
     let startupTokens = 0;
     let lazyTokens = 0;
     let activeCount = 0;
     let directiveCount = 0;
+    let deferredMcpSavings = 0;
 
     for (const item of items) {
       if (!item.enabled || !lensApplies(lens, item)) continue;
       activeCount++;
-      startupTokens += item.startupTokens;
+      if (lens === 'claude' && claudeDefers && isDeferrable(item)) {
+        const deferred = Math.min(item.startupTokens, item.meta!.deferredTokens!);
+        startupTokens += deferred;
+        deferredMcpSavings += item.startupTokens - deferred;
+      } else {
+        startupTokens += item.startupTokens;
+      }
       lazyTokens += item.lazyTokens;
       if (item.startupTokens > 0) {
         directiveCount += item.meta?.imperativeCount ?? 0;
@@ -828,6 +876,7 @@ function buildLensesAndAttention(items: ContextItem[]): {
       activeCount,
       windowPct200k: Number(((startupTokens / 200_000) * 100).toFixed(2)),
       directiveCount,
+      deferredMcpSavings: lens === 'claude' ? deferredMcpSavings : undefined,
     };
   }
 
@@ -957,13 +1006,17 @@ function collectParseIssuesForItems(
 
 function finalizeReport(
   workspaceRoot: string,
+  homeDir: string,
   includeGlobal: boolean,
   items: ContextItem[],
   telemetry: TelemetrySummary,
 ): ScanReport {
   sortItems(items);
   const stack = detectWorkspaceStack(workspaceRoot);
-  const { agentLenses, attention } = buildLensesAndAttention(items);
+  const { agentLenses, attention } = buildLensesAndAttention(
+    items,
+    resolveClaudeToolSearch(homeDir, workspaceRoot),
+  );
   const parseIssues = collectParseIssuesForItems(items, workspaceRoot);
   const { diagnostics, healthScore, grade } = auditScan(
     workspaceRoot,
@@ -1026,7 +1079,7 @@ function collectEnvironmentBase(options: ScanOptions): {
 
 export function scanEnvironment(options: ScanOptions): ScanReport {
   const base = collectEnvironmentBase(options);
-  return finalizeReport(base.workspaceRoot, base.includeGlobal, base.items, base.telemetry);
+  return finalizeReport(base.workspaceRoot, base.homeDir, base.includeGlobal, base.items, base.telemetry);
 }
 
 export async function scanEnvironmentAsync(options: AsyncScanOptions): Promise<ScanReport> {
@@ -1098,6 +1151,15 @@ export async function scanEnvironmentAsync(options: AsyncScanOptions): Promise<S
           mcpTools: agg.tools,
           probeError: agg.errors.length ? agg.errors.join('; ') : undefined,
         };
+        if (!agg.isPlugin) {
+          // Deferred: only names load, except tools marked alwaysLoad (unless the config forces alwaysLoad: false).
+          const serverForcesDefer = item.meta.alwaysLoad === false;
+          item.meta.deferredTokens =
+            agg.tools.reduce(
+              (acc, t) => acc + (t.alwaysLoad && !serverForcesDefer ? t.tokens : estimateTokens(t.name) + 3),
+              0,
+            ) + agg.estimatedCount * MCP_SERVER_DEFERRED_ESTIMATE;
+        }
       } else if (agg.errors.length > 0) {
         item.meta = {
           ...(item.meta ?? {}),
@@ -1113,5 +1175,5 @@ export async function scanEnvironmentAsync(options: AsyncScanOptions): Promise<S
     }
   }
 
-  return finalizeReport(base.workspaceRoot, base.includeGlobal, base.items, base.telemetry);
+  return finalizeReport(base.workspaceRoot, base.homeDir, base.includeGlobal, base.items, base.telemetry);
 }

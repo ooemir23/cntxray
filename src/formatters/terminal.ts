@@ -61,6 +61,9 @@ export function formatTerminalReport(
   if (lensKey !== 'all') {
     lines.push(p.dim(`${t(lang, 'cli.agentLens')}: ${lensKey}`));
   }
+  if (lens?.deferredMcpSavings) {
+    lines.push(p.dim(t(lang, 'cli.mcpDeferred', { tokens: lens.deferredMcpSavings.toLocaleString() })));
+  }
   lines.push('');
 
   const scoreColor =

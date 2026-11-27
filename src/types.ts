@@ -8,6 +8,8 @@ export interface McpToolInfo {
   name: string;
   tokens: number;
   descriptionLength: number;
+  /** Tool set _meta["anthropic/alwaysLoad"]: true, so Claude Code loads it upfront even with tool search. */
+  alwaysLoad?: boolean;
 }
 
 export interface ContextItemMeta {
@@ -33,6 +35,10 @@ export interface ContextItemMeta {
   probed?: boolean;
   probeError?: string;
   sessionHits?: number;
+  /** Server-level Claude Code alwaysLoad from the MCP config entry. */
+  alwaysLoad?: boolean;
+  /** Startup cost when Claude Code tool search defers this server's schemas (names only). */
+  deferredTokens?: number;
 }
 
 export interface ContextItem {
@@ -116,6 +122,8 @@ export interface AgentLensSummary {
   activeCount: number;
   windowPct200k: number;
   directiveCount: number;
+  /** Tokens not loaded at startup because Claude Code tool search defers MCP schemas. */
+  deferredMcpSavings?: number;
 }
 
 export interface AttentionMetrics {

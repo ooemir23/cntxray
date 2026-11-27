@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { scanEnvironment, scanEnvironmentAsync } from '../src/core/scanner.js';
+import { claudeDefersMcp, scanEnvironment, scanEnvironmentAsync } from '../src/core/scanner.js';
 import {
   applySplitCandidate,
   listSplitBackups,
@@ -108,6 +108,55 @@ describe('Universal checks, edge cases, revert, and server/MCP stress', () => {
     const collision = report.diagnostics.find((d) => d.code === 'MCP_TOOL_COLLISION');
     assert.ok(collision, 'expected MCP_TOOL_COLLISION');
     assert.ok(collision.message.includes('shared_search'));
+  });
+
+  it('claudeDefersMcp follows ENABLE_TOOL_SEARCH semantics', () => {
+    assert.equal(claudeDefersMcp(undefined, 0), true);
+    assert.equal(claudeDefersMcp('true', 0), true);
+    assert.equal(claudeDefersMcp('false', 999_999), false);
+    assert.equal(claudeDefersMcp('auto', 5_000), false); // under 10% of 200k loads upfront
+    assert.equal(claudeDefersMcp('auto', 20_000), true);
+    assert.equal(claudeDefersMcp('auto:1', 5_000), true);
+  });
+
+  it('Claude lens counts only tool names for deferred MCP schemas, except alwaysLoad tools', async () => {
+    const saved = process.env.ENABLE_TOOL_SEARCH;
+    delete process.env.ENABLE_TOOL_SEARCH;
+    const ws = path.join(tempRoot, 'tool-search');
+    fs.mkdirSync(ws, { recursive: true });
+    const bigSchema = { type: 'object', properties: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`field_${i}`, { type: 'string', description: 'A long description of this field '.repeat(3) }])) };
+    const mockServer = path.join(ws, 'mock.mjs');
+    fs.writeFileSync(
+      mockServer,
+      `process.stdin.setEncoding('utf8'); let b='';
+      process.stdin.on('data', (c) => { b += c; const ls = b.split(/\\r?\\n/); b = ls.pop() || '';
+        for (const l of ls) { if (!l.trim()) continue; const m = JSON.parse(l);
+          if (m.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: {} }) + '\\n');
+          else if (m.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { tools: [
+            { name: 'heavy_tool', description: 'Heavy', inputSchema: ${JSON.stringify(bigSchema)} },
+            { name: 'pinned_tool', description: 'Pinned', inputSchema: ${JSON.stringify(bigSchema)}, _meta: { 'anthropic/alwaysLoad': true } },
+          ] } }) + '\\n'); } });`,
+    );
+    fs.writeFileSync(path.join(ws, '.mcp.json'), JSON.stringify({ mcpServers: { s: { command: process.execPath, args: [mockServer] } } }));
+    try {
+      const report = await scanEnvironmentAsync({ workspaceRoot: ws, includeGlobal: false, probeMcp: true, trustWorkspaceMcp: true });
+      const item = report.items.find((i) => i.category === 'mcp');
+      assert.equal(item?.meta?.probed, true);
+      const pinned = item!.meta!.mcpTools!.find((t) => t.name === 'pinned_tool')!;
+      const claude = report.agentLenses.claude;
+      // heavy_tool collapses to its name; pinned_tool stays at full cost
+      assert.ok(claude.startupTokens >= pinned.tokens);
+      assert.ok(claude.startupTokens < report.agentLenses.cursor.startupTokens);
+      assert.ok((claude.deferredMcpSavings ?? 0) > 0);
+
+      fs.mkdirSync(path.join(ws, '.claude'), { recursive: true });
+      fs.writeFileSync(path.join(ws, '.claude', 'settings.json'), JSON.stringify({ env: { ENABLE_TOOL_SEARCH: 'false' } }));
+      const upfront = await scanEnvironmentAsync({ workspaceRoot: ws, includeGlobal: false, probeMcp: true, trustWorkspaceMcp: true });
+      assert.equal(upfront.agentLenses.claude.startupTokens, upfront.agentLenses.cursor.startupTokens);
+      assert.equal(upfront.agentLenses.claude.deferredMcpSavings, 0);
+    } finally {
+      if (saved !== undefined) process.env.ENABLE_TOOL_SEARCH = saved;
+    }
   });
 
   it('never spawns workspace-declared MCP commands unless the workspace is trusted', async () => {

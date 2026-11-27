@@ -133,6 +133,7 @@ export interface TranslationCatalog {
     stack: string;
     noneDetected: string;
     agentLens: string;
+    mcpDeferred: string;
     healthScore: string;
     activeStartupTax: string;
     alreadySaved: string;
