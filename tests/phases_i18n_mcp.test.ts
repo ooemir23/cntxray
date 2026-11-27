@@ -347,7 +347,7 @@ describe('Phases 1-3, extensible i18n, and live MCP introspection', () => {
         '`src/ui/app.ts`: single-page client entrypoint, tabular views, keyboard shortcuts, and state hydration without external runtime packages.',
         'When changing API payloads, you must not use deprecated v1 response envelopes or leave mismatched schema versions.',
         '`src/worker/runner.ts`: background job executor running in an isolated worker sandbox; it cannot import browser DOM modules and',
-        'you should never use blocking synchronous file loops inside the event handler.',
+        '  you should never use blocking synchronous file loops inside the event handler.',
         '`src/db/store.ts`: SQLite persistence layer handling migrations, connection pragmas, and transactional batch writes for job records.',
         '`src/auth/tokens.ts`: short-lived token signing, key rotation checks, and audit logging for privileged administrative endpoints.',
         '`src/billing/ledger.ts`: deterministic invoice calculation, currency rounding, and idempotent settlement records for monthly cycles.',
@@ -361,7 +361,8 @@ describe('Phases 1-3, extensible i18n, and live MCP introspection', () => {
     assert.ok(cand, 'expected project-prefixed slug acme-architecture');
     assert.ok((cand.preservedAlwaysOnLines ?? 0) >= 2);
     assert.ok(cand.updatedRuleContent.includes('must not use'));
-    assert.ok(cand.updatedRuleContent.includes('never use'));
+    assert.ok(cand.updatedRuleContent.includes('- you should never use'));
+    assert.ok(cand.updatedRuleContent.includes('moved to skill `acme-architecture`'));
 
     const descLine = cand.skillMarkdown.split('\n').find((l) => l.startsWith('description:'));
     assert.ok(descLine);

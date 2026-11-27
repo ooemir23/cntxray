@@ -174,11 +174,7 @@ function deriveDescription(
 
   if (modules.length >= 2) {
     const modList = modules.join(', ');
-    if (firstSentence.length >= 16) {
-      const summary = truncateAtWordBoundary(firstSentence, 100);
-      return `Use when working on ${scopeLabel} (${modList}): ${summary}`;
-    }
-    return `Use when working on ${scopeLabel} (${modList}).`;
+    return `Use when working on ${scopeLabel} (${modList}) or modifying these modules.`;
   }
 
   if (firstSentence.length >= 20) {
@@ -302,6 +298,22 @@ function extractBoldBulletBlocks(md: string): {
   return { lines, blocks };
 }
 
+function normalizePreservedLine(line: string): string {
+  const trimmed = line.trim();
+  if (/^(?:[-*+]|\d+\.)\s+/.test(trimmed)) {
+    return trimmed;
+  }
+  return `- ${trimmed}`;
+}
+
+function buildSkillPointerLine(slug: string, extractedBody: string): string {
+  const modules = extractModulePaths(extractedBody);
+  if (modules.length >= 2) {
+    return `- Details (${modules.slice(0, 5).join(', ')}) moved to skill \`${slug}\`.`;
+  }
+  return `- Details moved to skill \`${slug}\`.`;
+}
+
 function partitionAlwaysOnLines(body: string): {
   preservedLines: string[];
   extractedBody: string;
@@ -316,7 +328,7 @@ function partitionAlwaysOnLines(body: string): {
       line.trim() &&
       (ALWAYS_ON_LINE_RE.test(line) || GUARDRAIL_LINE_RE.test(line))
     ) {
-      preservedLines.push(line);
+      preservedLines.push(normalizePreservedLine(line));
     } else {
       extractedLines.push(line);
     }
@@ -413,10 +425,13 @@ export function findSplitCandidates(
           '',
         ].join('\n');
 
-        const preservedBlock =
-          preservedLines.length > 0
-            ? `## ${sec.heading}\n\n${preservedLines.join('\n')}`
-            : '';
+        const pointerLine = buildSkillPointerLine(slug, extractedBody);
+        const preservedBlock = [
+          `## ${sec.heading}`,
+          '',
+          ...preservedLines,
+          pointerLine,
+        ].join('\n');
 
         const updatedSections = sections
           .map((other, idx2) => (idx2 === s ? preservedBlock : other.raw))
@@ -425,7 +440,7 @@ export function findSplitCandidates(
         const updatedRuleContent = parts.length > 0 ? parts.join('\n\n').trimEnd() + '\n' : '';
 
         const frontmatterStartup = estimateTokens(`${slug}: ${description}`) + 14;
-        const preservedTokens = preservedBlock ? estimateTokens(preservedBlock) : 0;
+        const preservedTokens = estimateTokens(preservedBlock);
         const afterTokens = frontmatterStartup + preservedTokens;
         const savedPerTurn = Math.max(0, beforeTokens - afterTokens);
 
@@ -492,10 +507,8 @@ export function findSplitCandidates(
         '',
       ].join('\n');
 
-      const preservedBlockLines = preservedLines.map((l) => {
-        const trimmed = l.trim();
-        return trimmed.startsWith('- ') ? trimmed : `- ${trimmed}`;
-      });
+      const pointerLine = buildSkillPointerLine(slug, extractedBody);
+      const preservedBlockLines = [...preservedLines, pointerLine];
 
       const updatedLines = [
         ...docLines.slice(0, blk.startIdx),
@@ -509,10 +522,7 @@ export function findSplitCandidates(
           .trimEnd() + '\n';
 
       const frontmatterStartup = estimateTokens(`${slug}: ${description}`) + 14;
-      const preservedTokens =
-        preservedBlockLines.length > 0
-          ? estimateTokens(preservedBlockLines.join('\n'))
-          : 0;
+      const preservedTokens = estimateTokens(preservedBlockLines.join('\n'));
       const afterTokens = frontmatterStartup + preservedTokens;
       const savedPerTurn = Math.max(0, beforeTokens - afterTokens);
 
