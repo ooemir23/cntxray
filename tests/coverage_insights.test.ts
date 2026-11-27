@@ -328,7 +328,7 @@ describe('security regressions (adversarial review)', () => {
     write(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { g: { command: process.execPath, args: [script] } } }));
     await scanEnvironmentAsync({ workspaceRoot: ws, homeDir: home, includeGlobal: true, probeMcp: true });
     for (let i = 0; i < 20 && !fs.existsSync(out); i++) await new Promise((r) => setTimeout(r, 50));
-    assert.equal(path.resolve(fs.readFileSync(out, 'utf8')), path.resolve(home));
+    assert.equal(fs.realpathSync(fs.readFileSync(out, 'utf8')), fs.realpathSync(home));
   });
 
   it("does not start MCP servers of a plugin that only the repo's settings enable", () => {
