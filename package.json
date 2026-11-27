@@ -1,0 +1,49 @@
+{
+  "name": "cntxray",
+  "version": "0.2.0",
+  "description": "AI Context DevTools: inspect live MCP schemas, audit startup token tax & attention load across Antigravity, Claude Code, Cursor, and Copilot, and split rules into skills.",
+  "type": "module",
+  "bin": {
+    "cntxray": "./dist/src/cli.js"
+  },
+  "files": [
+    "dist",
+    "plugin.json",
+    "assets",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/cli.ts",
+    "test": "npm run build && node --test dist/tests/*.test.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ooemir23/cntxray.git"
+  },
+  "homepage": "https://github.com/ooemir23/cntxray#readme",
+  "bugs": {
+    "url": "https://github.com/ooemir23/cntxray/issues"
+  },
+  "keywords": [
+    "ai-agents",
+    "context-window",
+    "token-budget",
+    "antigravity",
+    "claude-code",
+    "cursor",
+    "mcp",
+    "linter"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0"
+  }
+}

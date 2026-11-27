@@ -1,0 +1,12 @@
+{
+  "name": "cntxray",
+  "displayName": "CntXRay",
+  "version": "0.2.0",
+  "description": "Audit AI agent startup token tax, inspect live MCP schemas, catch context bloat, and split rules into progressive-disclosure skills.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Audit my workspace startup token tax and show the biggest context consumers",
+    "Inspect active MCP servers and flag any unused or bloated tools",
+    "Find bloated rule sections and split them into on-demand SKILL.md modules"
+  ]
+}

@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+.cntxray.json
+.cntxray-backups/
+.ctxray.json
+.ctxray-backups/
