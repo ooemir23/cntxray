@@ -35,7 +35,7 @@ cntxray .                      # run inside any project
 npx github:ooemir23/cntxray .
 ```
 
-**Or clone it:**
+**Or clone it (or double-click `CntXRay.bat` on Windows):**
 
 ```bash
 git clone https://github.com/ooemir23/cntxray.git
