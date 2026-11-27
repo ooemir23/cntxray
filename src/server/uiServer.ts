@@ -14,6 +14,8 @@ export interface UiServerOptions {
   homeDir?: string;
   port?: number;
   probeMcp?: boolean;
+  /** Spawn workspace-declared MCP servers, but only for the workspace the server was started on. */
+  trustWorkspaceMcp?: boolean;
 }
 
 export interface RunningUiServer {
@@ -74,11 +76,21 @@ export async function startUiServer(
   const defaultIncludeGlobal = options.includeGlobal ?? true;
   const homeDir = options.homeDir;
   const probeMcp = options.probeMcp ?? true;
+  // Trust never extends to a workspace picked via request params (CSRF could point it at any folder).
+  const trustFor = (ws: string) => options.trustWorkspaceMcp === true && ws === defaultWorkspace;
 
   const handler = async (
     req: http.IncomingMessage,
     res: http.ServerResponse,
   ): Promise<void> => {
+    // DNS rebinding guard: a rebound attacker domain arrives with its own Host header.
+    const port = req.socket.localPort;
+    const host = (req.headers.host ?? '').toLowerCase();
+    if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) {
+      sendJson(res, 403, { error: 'Forbidden host' });
+      return;
+    }
+
     const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
 
     if (req.method === 'GET' && reqUrl.pathname === '/') {
@@ -87,6 +99,7 @@ export async function startUiServer(
         includeGlobal: defaultIncludeGlobal,
         homeDir,
         probeMcp,
+        trustWorkspaceMcp: trustFor(defaultWorkspace),
       });
       const workspaces = discoverWorkspaces({
         currentWorkspace: defaultWorkspace,
@@ -124,6 +137,7 @@ export async function startUiServer(
         includeGlobal,
         homeDir,
         probeMcp,
+        trustWorkspaceMcp: trustFor(targetWs),
       });
       sendJson(res, 200, report);
       return;
@@ -165,6 +179,7 @@ export async function startUiServer(
           includeGlobal: defaultIncludeGlobal,
           homeDir,
           probeMcp,
+          trustWorkspaceMcp: trustFor(ws),
         });
         sendJson(res, 200, { ok: true, report: updatedReport });
       } catch (err) {
@@ -196,6 +211,7 @@ export async function startUiServer(
           includeGlobal: defaultIncludeGlobal,
           homeDir,
           probeMcp,
+          trustWorkspaceMcp: trustFor(ws),
         });
         sendJson(res, 200, { ok: true, reverted, report: updatedReport });
       } catch (err) {
@@ -238,6 +254,7 @@ export async function startUiServer(
           includeGlobal: defaultIncludeGlobal,
           homeDir,
           probeMcp,
+          trustWorkspaceMcp: trustFor(ws),
         });
         sendJson(res, 200, { ok: true, profile, report: updatedReport });
       } catch (err) {

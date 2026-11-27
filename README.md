@@ -47,6 +47,7 @@ node dist/src/cli.js . --ci --max-tokens 3000
 | `--lang <code>` | Output language (`en` default, `tr` Turkish) |
 | `--agent <lens>` | Filter terminal report by agent lens (`all`, `antigravity`, `claude`, `cursor`, `copilot`) |
 | `--no-mcp-probe` | Skip live stdio MCP `tools/list` introspection |
+| `--trust-workspace` | Also spawn MCP servers declared inside the workspace (`.mcp.json`, `.agents/mcp_config.json`, workspace plugins). Off by default so scanning a cloned repo never runs its commands; don't use it on untrusted repos or on PR builds in CI |
 | `--port <n>` | Custom UI server port (auto-falls back if busy) |
 | `--no-open` | Start UI server without launching the browser |
 | `--json` | Print full `ScanReport` JSON |

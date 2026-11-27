@@ -27,6 +27,8 @@ Options:
   --lang <code>                 Output language (en, tr; default: en)
   --agent <lens>                Agent lens (all, antigravity, claude, cursor, copilot)
   --no-mcp-probe                Skip live stdio MCP tools/list introspection
+  --trust-workspace             Also spawn MCP servers declared in the workspace (.mcp.json etc.).
+                                Off by default: never use on repos you did not write
   --json                        Output raw JSON ScanReport
   --html <file>                 Export standalone offline HTML report
   --ci                          Output CI Markdown summary & exit 1 on errors/budget overflow
@@ -67,6 +69,7 @@ interface ParsedArgs {
   lang: string;
   agentLens: string;
   probeMcp: boolean;
+  trustWorkspace: boolean;
   json: boolean;
   htmlFile?: string;
   ci: boolean;
@@ -87,6 +90,7 @@ function parseCliArgs(argv: string[]): ParsedArgs {
     lang: 'en',
     agentLens: 'all',
     probeMcp: true,
+    trustWorkspace: false,
     json: false,
     ci: false,
     turns: 30,
@@ -108,6 +112,8 @@ function parseCliArgs(argv: string[]): ParsedArgs {
       args.noOpen = true;
     } else if (a === '--no-mcp-probe') {
       args.probeMcp = false;
+    } else if (a === '--trust-workspace') {
+      args.trustWorkspace = true;
     } else if (a === '--json') {
       args.json = true;
     } else if (a === '--ci') {
@@ -161,7 +167,7 @@ async function main(): Promise<void> {
   const workspaceRoot = path.resolve(opts.targetPath);
 
   if (opts.mcp) {
-    startMcpServer(workspaceRoot);
+    startMcpServer(workspaceRoot, opts.trustWorkspace);
     return;
   }
 
@@ -177,6 +183,7 @@ async function main(): Promise<void> {
       includeGlobal: opts.includeGlobal,
       port: opts.port,
       probeMcp: opts.probeMcp,
+      trustWorkspaceMcp: opts.trustWorkspace,
     });
     console.log(`CntXRay UI running at ${running.url}`);
     console.log(`Scanning workspace: ${workspaceRoot}`);
@@ -196,6 +203,7 @@ async function main(): Promise<void> {
     workspaceRoot,
     includeGlobal: opts.includeGlobal,
     probeMcp: opts.probeMcp,
+    trustWorkspaceMcp: opts.trustWorkspace,
   });
 
   if (opts.htmlFile) {

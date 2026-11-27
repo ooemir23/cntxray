@@ -97,18 +97,21 @@ async function handleToolCall(
   name: string,
   args: Record<string, unknown>,
   defaultCwd: string,
+  trustWorkspaceMcp = false,
 ): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
   const workspaceRoot =
     typeof args.workspaceRoot === 'string' && args.workspaceRoot.trim()
       ? path.resolve(args.workspaceRoot)
       : defaultCwd;
+  // Tool args come from the model (prompt-injectable), so trust only covers the launch workspace.
+  const trustWs = trustWorkspaceMcp && workspaceRoot === defaultCwd;
   const lang = resolveLocale(typeof args.lang === 'string' ? args.lang : 'en');
 
   if (name === 'cntxray_scan') {
     const probeMcp = args.probeMcp !== false;
     const lens =
       typeof args.agentLens === 'string' ? args.agentLens : 'all';
-    const report = await scanEnvironmentAsync({ workspaceRoot, includeGlobal: true, probeMcp });
+    const report = await scanEnvironmentAsync({ workspaceRoot, includeGlobal: true, probeMcp, trustWorkspaceMcp: trustWs });
     const payload = {
       workspaceRoot: report.workspaceRoot,
       stack: report.stack.detected,
@@ -136,7 +139,7 @@ async function handleToolCall(
   }
 
   if (name === 'cntxray_audit') {
-    const report = await scanEnvironmentAsync({ workspaceRoot, includeGlobal: true, probeMcp: true });
+    const report = await scanEnvironmentAsync({ workspaceRoot, includeGlobal: true, probeMcp: true, trustWorkspaceMcp: trustWs });
     const localizedDiagnostics = report.diagnostics.map((d) => localizeDiagnostic(d, lang));
     const payload = {
       workspaceRoot: report.workspaceRoot,
@@ -229,7 +232,7 @@ async function handleToolCall(
   return { isError: true, content: [{ type: 'text', text: `Unknown tool: ${name}` }] };
 }
 
-export function startMcpServer(defaultCwd = process.cwd()): void {
+export function startMcpServer(defaultCwd = process.cwd(), trustWorkspaceMcp = false): void {
   let buffer = '';
   process.stdin.setEncoding('utf8');
 
@@ -281,7 +284,7 @@ export function startMcpServer(defaultCwd = process.cwd()): void {
           ? (params.arguments as Record<string, unknown>)
           : {};
       try {
-        const res = await handleToolCall(toolName, toolArgs, defaultCwd);
+        const res = await handleToolCall(toolName, toolArgs, defaultCwd, trustWorkspaceMcp);
         sendResult(id, res);
       } catch (err) {
         sendResult(id, {

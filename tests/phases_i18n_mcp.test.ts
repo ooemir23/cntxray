@@ -192,6 +192,7 @@ describe('Phases 1-3, extensible i18n, and live MCP introspection', () => {
       workspaceRoot: ws,
       includeGlobal: false,
       probeMcp: true,
+      trustWorkspaceMcp: true,
     });
 
     const mcpItem = report.items.find((i) => i.category === 'mcp');

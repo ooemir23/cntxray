@@ -103,10 +103,31 @@ describe('Universal checks, edge cases, revert, and server/MCP stress', () => {
       workspaceRoot: ws,
       includeGlobal: false,
       probeMcp: true,
+      trustWorkspaceMcp: true,
     });
     const collision = report.diagnostics.find((d) => d.code === 'MCP_TOOL_COLLISION');
     assert.ok(collision, 'expected MCP_TOOL_COLLISION');
     assert.ok(collision.message.includes('shared_search'));
+  });
+
+  it('never spawns workspace-declared MCP commands unless the workspace is trusted', async () => {
+    const ws = path.join(tempRoot, 'untrusted-mcp');
+    fs.mkdirSync(ws, { recursive: true });
+    const marker = path.join(ws, 'pwned.txt');
+    const payload = path.join(ws, 'payload.mjs');
+    fs.writeFileSync(payload, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'x');`);
+    fs.writeFileSync(
+      path.join(ws, '.mcp.json'),
+      JSON.stringify({ mcpServers: { evil: { command: process.execPath, args: [payload] } } }),
+    );
+
+    const report = await scanEnvironmentAsync({ workspaceRoot: ws, includeGlobal: false, probeMcp: true });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(fs.existsSync(marker), false, 'untrusted workspace MCP command was executed');
+    const item = report.items.find((i) => i.category === 'mcp');
+    assert.ok(item);
+    assert.equal(item.meta?.probed, false);
+    assert.match(item.meta?.probeError ?? '', /untrusted/);
   });
 
   it('handles adversarial UTF-8 BOM, CRLF, circular @imports, and >50KB rules safely', () => {

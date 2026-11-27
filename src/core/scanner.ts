@@ -43,11 +43,16 @@ export interface ScanOptions {
 
 export interface AsyncScanOptions extends ScanOptions {
   probeMcp?: boolean;
+  /** Spawn MCP servers declared inside the workspace (e.g. .mcp.json). Off by default: a cloned repo must not run commands on scan. */
+  trustWorkspaceMcp?: boolean;
 }
+
+const UNTRUSTED_WORKSPACE_MCP = 'Not probed: workspace MCP is untrusted (pass --trust-workspace to spawn it)';
 
 interface PendingMcpProbe {
   itemId: string;
   isPlugin: boolean;
+  scope: ScopeKind;
   serverName: string;
   config: McpServerConfig;
 }
@@ -315,6 +320,7 @@ function measurePluginDirectory(
           pendingProbes.push({
             itemId,
             isPlugin: true,
+            scope,
             serverName: sName,
             config: cfg ?? {},
           });
@@ -393,6 +399,7 @@ function scanMcpConfigFile(
       pendingProbes.push({
         itemId: id,
         isPlugin: false,
+        scope,
         serverName,
         config: cfg ?? {},
       });
@@ -1030,7 +1037,10 @@ export async function scanEnvironmentAsync(options: AsyncScanOptions): Promise<S
     const probeResults = await Promise.all(
       base.pendingProbes.map(async (p) => ({
         probe: p,
-        res: await probeMcpServer(p.serverName, p.config, base.workspaceRoot),
+        res:
+          p.scope !== 'global' && options.trustWorkspaceMcp !== true
+            ? { probed: false, startupTokens: MCP_SERVER_ESTIMATED_TOKENS, tools: [], probeError: UNTRUSTED_WORKSPACE_MCP }
+            : await probeMcpServer(p.serverName, p.config, base.workspaceRoot),
       })),
     );
 
