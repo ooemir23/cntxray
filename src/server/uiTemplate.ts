@@ -325,6 +325,7 @@ export function renderDashboardHtml(
     letter-spacing: 0.04em;
     padding: 0 7px;
   }
+  .lens-btn[hidden] { display: none; }
   .lens-btn {
     height: 24px;
     display: inline-flex;
@@ -1078,6 +1079,10 @@ export function renderDashboardHtml(
       <button class="lens-btn" data-lens="claude" type="button">Claude <span class="lens-tok" id="lensTok-claude">0</span></button>
       <button class="lens-btn" data-lens="cursor" type="button">Cursor <span class="lens-tok" id="lensTok-cursor">0</span></button>
       <button class="lens-btn" data-lens="copilot" type="button">Copilot <span class="lens-tok" id="lensTok-copilot">0</span></button>
+      <button class="lens-btn" data-lens="codex" type="button">Codex <span class="lens-tok" id="lensTok-codex">0</span></button>
+      <button class="lens-btn" data-lens="gemini" type="button">Gemini CLI <span class="lens-tok" id="lensTok-gemini">0</span></button>
+      <button class="lens-btn" data-lens="windsurf" type="button">Windsurf <span class="lens-tok" id="lensTok-windsurf">0</span></button>
+      <button class="lens-btn" data-lens="cline" type="button">Cline <span class="lens-tok" id="lensTok-cline">0</span></button>
     </div>
     <button class="info-btn" type="button" data-help-title="ui.agentLensLabel" data-help="ui.helpAgentLens" aria-label="Agent Lens help">i</button>
   </div>
@@ -1139,6 +1144,13 @@ export function renderDashboardHtml(
     </div>
   </div>
 
+  <section class="panel" id="measuredPanel" hidden>
+    <div class="panel-head">
+      <h2 class="panel-title" data-i18n="ui.measuredTitle">Measured in real sessions</h2>
+    </div>
+    <div id="measuredBody" class="metric-sub"></div>
+  </section>
+
   <section class="panel">
     <div class="panel-head">
       <h2 class="panel-title" data-i18n="ui.breakdownTitle">Startup Breakdown</h2>
@@ -1189,6 +1201,10 @@ export function renderDashboardHtml(
           <option value="claude">Claude</option>
           <option value="cursor">Cursor</option>
           <option value="copilot">Copilot</option>
+          <option value="codex">Codex</option>
+          <option value="gemini">Gemini CLI</option>
+          <option value="windsurf">Windsurf</option>
+          <option value="cline">Cline</option>
           <option value="mcp">MCP</option>
           <option value="shared">Shared</option>
         </select>
@@ -1255,6 +1271,10 @@ export function renderDashboardHtml(
     claude: '#d97706',
     cursor: '#8b5cf6',
     copilot: '#10b981',
+    codex: '#0ea5e9',
+    gemini: '#6366f1',
+    windsurf: '#14b8a6',
+    cline: '#f43f5e',
     mcp: '#ec4899',
     shared: '#64748b',
   };
@@ -1435,13 +1455,16 @@ export function renderDashboardHtml(
     }
   }
 
+  // The server tags each item with its lenses and per-lens cost (e.g. Claude tool search), so the UI never re-derives them.
   function lensApplies(lens, item) {
     if (lens === 'all') return true;
-    if (lens === 'antigravity') return item.agent === 'antigravity' || item.agent === 'shared' || item.agent === 'mcp';
-    if (lens === 'claude') return item.agent === 'claude' || item.agent === 'shared' || item.agent === 'mcp';
-    if (lens === 'cursor') return item.agent === 'cursor' || item.agent === 'shared' || item.agent === 'mcp';
-    if (lens === 'copilot') return item.agent === 'copilot' || item.agent === 'shared';
+    if (Array.isArray(item.lenses)) return item.lenses.includes(lens);
     return item.agent === lens;
+  }
+
+  function lensCost(item, lens) {
+    const v = item.lensStartupTokens && item.lensStartupTokens[lens];
+    return typeof v === 'number' ? v : item.startupTokens;
   }
 
   function calcCost(tokensPerTurn) {
@@ -1540,30 +1563,34 @@ export function renderDashboardHtml(
 
   function bindTooltip(el, item, totalActive) {
     el.addEventListener('mousemove', (ev) => {
-      const pct = totalActive > 0 ? ((item.startupTokens / totalActive) * 100).toFixed(1) : '0.0';
+      const pct = totalActive > 0 ? ((lensCost(item, activeLens) / totalActive) * 100).toFixed(1) : '0.0';
       tooltip.style.display = 'block';
       tooltip.style.left = Math.min(window.innerWidth - 335, ev.clientX + 12) + 'px';
       tooltip.style.top = Math.min(window.innerHeight - 130, ev.clientY + 12) + 'px';
       tooltip.innerHTML =
         '<strong>' + escapeHtml(item.name) + '</strong><br>' +
         '<span class="mono" style="color:var(--text-2);">' + escapeHtml(item.agent) + ' · ' + escapeHtml(item.category) + ' · ' + escapeHtml(item.scope) + '</span><br>' +
-        '<span class="mono">' + item.startupTokens.toLocaleString() + ' ' + escapeHtml(t('ui.tokPerTurn')) + ' (' + pct + '%)</span><br>' +
+        '<span class="mono">' + lensCost(item, activeLens).toLocaleString() + ' ' + escapeHtml(t('ui.tokPerTurn')) + ' (' + pct + '%)</span><br>' +
         '<span style="color:var(--muted);">' + escapeHtml(t('ui.tooltipToggleHint')) + '</span>';
     });
     el.addEventListener('mouseleave', () => { tooltip.style.display = 'none'; });
   }
 
   function renderLensBar() {
-    const lenses = ['all', 'antigravity', 'claude', 'cursor', 'copilot'];
+    const lenses = Object.keys(report.agentLenses || { all: 1 });
     for (const l of lenses) {
       let tok = 0;
+      let present = l === 'all';
       for (const item of report.items) {
-        if (simState.get(item.id) && lensApplies(l, item)) {
-          tok += item.startupTokens;
-        }
+        if (!lensApplies(l, item)) continue;
+        present = true;
+        if (simState.get(item.id)) tok += lensCost(item, l);
       }
       const span = document.getElementById('lensTok-' + l);
       if (span) span.textContent = tok.toLocaleString();
+      // Hide lenses for agents with nothing configured, unless the user is on that lens.
+      const btn = document.querySelector('.lens-btn[data-lens="' + l + '"]');
+      if (btn) btn.hidden = !present && l !== activeLens;
     }
     document.querySelectorAll('.lens-btn').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.lens === activeLens);
@@ -1577,9 +1604,9 @@ export function renderDashboardHtml(
     treeView.style.display = breakdownView === 'treemap' ? 'block' : 'none';
 
     const active = report.items
-      .filter(i => simState.get(i.id) && lensApplies(activeLens, i) && i.startupTokens > 0)
-      .sort((a, b) => b.startupTokens - a.startupTokens);
-    const totalActive = active.reduce((sum, i) => sum + i.startupTokens, 0);
+      .filter(i => simState.get(i.id) && lensApplies(activeLens, i) && lensCost(i, activeLens) > 0)
+      .sort((a, b) => lensCost(b, activeLens) - lensCost(a, activeLens));
+    const totalActive = active.reduce((sum, i) => sum + lensCost(i, activeLens), 0);
 
     if (breakdownView === 'bar') {
       const bar = document.getElementById('stackedBar');
@@ -1593,7 +1620,7 @@ export function renderDashboardHtml(
       }
 
       for (const item of active) {
-        const pct = (item.startupTokens / totalActive) * 100;
+        const pct = (lensCost(item, activeLens) / totalActive) * 100;
         const col = AGENT_COLORS[item.agent] || '#64748b';
 
         const seg = document.createElement('div');
@@ -1614,7 +1641,7 @@ export function renderDashboardHtml(
         pill.innerHTML =
           '<span class="swatch" style="background:' + col + ';"></span>' +
           '<span>' + escapeHtml(item.name) + '</span>' +
-          '<span class="mono tnum" style="color:var(--text);">' + item.startupTokens.toLocaleString() + '</span>' +
+          '<span class="mono tnum" style="color:var(--text);">' + lensCost(item, activeLens).toLocaleString() + '</span>' +
           '<span class="mono tnum" style="color:var(--muted);">(' + pct.toFixed(0) + '%)</span>';
         pill.title = t('ui.tooltipToggleHint');
         pill.addEventListener('click', () => {
@@ -1633,7 +1660,7 @@ export function renderDashboardHtml(
     }
     const w = treeView.clientWidth || 900;
     const h = treeView.clientHeight || 260;
-    const rects = squarify(active.map(i => ({ item: i, value: i.startupTokens })), 0, 0, w, h);
+    const rects = squarify(active.map(i => ({ item: i, value: lensCost(i, activeLens) })), 0, 0, w, h);
 
     for (const r of rects) {
       const el = document.createElement('div');
@@ -1645,13 +1672,13 @@ export function renderDashboardHtml(
       el.style.borderLeftColor = AGENT_COLORS[r.item.agent] || '#64748b';
 
       if (r.w > 72 && r.h > 36) {
-        const pct = ((r.item.startupTokens / totalActive) * 100).toFixed(0);
+        const pct = ((lensCost(r.item, activeLens) / totalActive) * 100).toFixed(0);
         const titleEl = document.createElement('div');
         titleEl.className = 'tm-title';
         titleEl.textContent = r.item.name;
         const metaEl = document.createElement('div');
         metaEl.className = 'tm-meta';
-        metaEl.textContent = r.item.startupTokens.toLocaleString() + ' tok (' + pct + '%)';
+        metaEl.textContent = lensCost(r.item, activeLens).toLocaleString() + ' tok (' + pct + '%)';
         el.appendChild(titleEl);
         el.appendChild(metaEl);
       }
@@ -1675,11 +1702,11 @@ export function renderDashboardHtml(
 
     for (const item of report.items) {
       if (!lensApplies(activeLens, item)) continue;
-      if (item.enabled) baseLensStartup += item.startupTokens;
+      if (item.enabled) baseLensStartup += lensCost(item, activeLens);
       if (simState.get(item.id)) {
-        simStartup += item.startupTokens;
+        simStartup += lensCost(item, activeLens);
         simLazy += item.lazyTokens;
-        if (item.startupTokens > 0) {
+        if (lensCost(item, activeLens) > 0) {
           simDirectives += (item.meta && item.meta.imperativeCount) || 0;
           simFluff += (item.meta && item.meta.fluffTokens) || 0;
         }
@@ -1691,11 +1718,12 @@ export function renderDashboardHtml(
     const deltaCost = calcCost(Math.abs(delta));
     const modified = isSimulationModified();
 
-    const pct200k = ((simStartup / 200000) * 100).toFixed(1);
-    const turnsBeforeCompact = Math.max(1, Math.floor(Math.max(0, 160000 - simStartup) / Math.max(1000, 3500 + simStartup * 0.15)));
+    const windowTok = report.windowTokens || 200000;
+    const pct200k = ((simStartup / windowTok) * 100).toFixed(1);
+    const turnsBeforeCompact = Math.max(1, Math.floor(Math.max(0, windowTok * 0.8 - simStartup) / Math.max(1000, 3500 + simStartup * 0.15)));
 
     document.getElementById('startupKpi').textContent = simStartup.toLocaleString();
-    document.getElementById('startupSub').textContent = t('ui.windowCapacity', { pct: pct200k, turns: turnsBeforeCompact });
+    document.getElementById('startupSub').textContent = t('ui.windowCapacity', { pct: pct200k, turns: turnsBeforeCompact, window: windowTok >= 1000000 ? (windowTok / 1000000) + 'M' : Math.round(windowTok / 1000) + 'k' });
 
     const deltaPill = document.getElementById('startupDeltaPill');
     if (modified && delta !== 0) {
@@ -1795,9 +1823,9 @@ export function renderDashboardHtml(
     });
 
     filtered.sort((a, b) => {
-      if (sortBy === 'lazy') return b.lazyTokens - a.lazyTokens || b.startupTokens - a.startupTokens;
+      if (sortBy === 'lazy') return b.lazyTokens - a.lazyTokens || lensCost(b, activeLens) - lensCost(a, activeLens);
       if (sortBy === 'name') return a.name.localeCompare(b.name);
-      return b.startupTokens - a.startupTokens || b.lazyTokens - a.lazyTokens;
+      return lensCost(b, activeLens) - lensCost(a, activeLens) || b.lazyTokens - a.lazyTokens;
     });
 
     if (!filtered.length) {
@@ -1807,13 +1835,13 @@ export function renderDashboardHtml(
       return;
     }
 
-    const maxTok = Math.max(1, ...lensItems.map(i => i.startupTokens));
+    const maxTok = Math.max(1, ...lensItems.map(i => lensCost(i, activeLens)));
 
     for (const item of filtered) {
       const isOn = Boolean(simState.get(item.id));
       const isOpen = expandedIds.has(item.id);
       const col = AGENT_COLORS[item.agent] || '#64748b';
-      const pctBar = item.startupTokens > 0 ? Math.max(4, (item.startupTokens / maxTok) * 100) : 0;
+      const pctBar = lensCost(item, activeLens) > 0 ? Math.max(4, (lensCost(item, activeLens) / maxTok) * 100) : 0;
 
       const badges = [];
       if (!item.enabled) badges.push('<span class="pill">' + escapeHtml(t('ui.badgeOff')) + '</span>');
@@ -1842,10 +1870,10 @@ export function renderDashboardHtml(
         '<td class="num">' +
           '<div class="tok-cell">' +
             '<div class="mini-bar-bg"><div class="mini-bar-fill" style="width:' + pctBar + '%;background:' + col + ';"></div></div>' +
-            '<span>' + item.startupTokens.toLocaleString() + (item.meta && item.meta.estimated ? '*' : '') + '</span>' +
+            '<span>' + lensCost(item, activeLens).toLocaleString() + (item.meta && item.meta.estimated ? '*' : '') + '</span>' +
           '</div>' +
         '</td>' +
-        '<td class="num">' + (item.startupTokens * turns).toLocaleString() + '</td>' +
+        '<td class="num">' + (lensCost(item, activeLens) * turns).toLocaleString() + '</td>' +
         '<td class="num" style="color:var(--muted);">' + item.lazyTokens.toLocaleString() + '</td>' +
         '<td><span class="chev ' + (isOpen ? 'open' : '') + '">&#9656;</span></td>';
 
@@ -2090,8 +2118,27 @@ export function renderDashboardHtml(
     }
   }
 
+  // API-reported numbers from the agent's own transcripts: what the agent really saw on turn 1.
+  function renderMeasured() {
+    const panel = document.getElementById('measuredPanel');
+    const m = report.measured;
+    panel.hidden = !m;
+    if (!m) return;
+    const rows = (m.firstTurnBreakdown || []).slice(0, 10).map(s =>
+      '<tr><td class="num mono">' + s.tokens.toLocaleString() + '</td><td>' + escapeHtml(s.label) + '</td></tr>').join('');
+    document.getElementById('measuredBody').innerHTML =
+      '<p>' + escapeHtml(t('ui.measuredSummary', {
+        sessions: m.sessions,
+        turn1: m.medianTurn1Tokens.toLocaleString(),
+        cache: Math.round(m.cacheHitRatio * 100),
+        harness: (m.unexplainedTokens || 0).toLocaleString(),
+      })) + '</p>' +
+      (rows ? '<table class="table"><tbody>' + rows + '</tbody></table>' : '');
+  }
+
   function renderAll() {
     renderLensBar();
+    renderMeasured();
     renderMetrics();
     renderBreakdown();
     renderTable();

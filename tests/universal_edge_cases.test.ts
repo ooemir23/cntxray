@@ -146,13 +146,14 @@ describe('Universal checks, edge cases, revert, and server/MCP stress', () => {
       const claude = report.agentLenses.claude;
       // heavy_tool collapses to its name; pinned_tool stays at full cost
       assert.ok(claude.startupTokens >= pinned.tokens);
-      assert.ok(claude.startupTokens < report.agentLenses.cursor.startupTokens);
+      assert.ok(claude.startupTokens < item!.startupTokens);
       assert.ok((claude.deferredMcpSavings ?? 0) > 0);
 
       fs.mkdirSync(path.join(ws, '.claude'), { recursive: true });
       fs.writeFileSync(path.join(ws, '.claude', 'settings.json'), JSON.stringify({ env: { ENABLE_TOOL_SEARCH: 'false' } }));
       const upfront = await scanEnvironmentAsync({ workspaceRoot: ws, includeGlobal: false, probeMcp: true, trustWorkspaceMcp: true });
-      assert.equal(upfront.agentLenses.claude.startupTokens, upfront.agentLenses.cursor.startupTokens);
+      const upItem = upfront.items.find((i) => i.category === 'mcp')!;
+      assert.equal(upfront.agentLenses.claude.startupTokens, upItem.startupTokens);
       assert.equal(upfront.agentLenses.claude.deferredMcpSavings, 0);
     } finally {
       if (saved !== undefined) process.env.ENABLE_TOOL_SEARCH = saved;

@@ -58,6 +58,8 @@ export interface TranslationCatalog {
     reset: string;
     profileSaved: string;
     breakdownTitle: string;
+    measuredTitle: string;
+    measuredSummary: string;
     viewBar: string;
     viewTreemap: string;
     emptyActiveTokens: string;
@@ -134,6 +136,19 @@ export interface TranslationCatalog {
     noneDetected: string;
     agentLens: string;
     mcpDeferred: string;
+    measured: string;
+    measuredShort: string;
+    firstTurn: string;
+    measuredProjection: string;
+    srcSystemPrompt: string;
+    srcToolSchemas: string;
+    srcSkills: string;
+    srcDeferred: string;
+    srcAgents: string;
+    srcMcpInstructions: string;
+    tokensWord: string;
+    uncached: string;
+    cached: string;
     healthScore: string;
     activeStartupTax: string;
     alreadySaved: string;

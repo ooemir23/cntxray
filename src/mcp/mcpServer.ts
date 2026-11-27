@@ -26,7 +26,7 @@ const TOOLS = [
         workspaceRoot: { type: 'string', description: 'Workspace directory path (default: cwd)' },
         agentLens: {
           type: 'string',
-          enum: ['all', 'antigravity', 'claude', 'cursor', 'copilot'],
+          enum: ['all', 'claude', 'cursor', 'copilot', 'codex', 'gemini', 'antigravity', 'windsurf', 'cline'],
           description: 'Filter summary by active agent lens',
         },
         probeMcp: { type: 'boolean', description: 'Probe local stdio MCP servers for exact tool counts (default: true)' },
@@ -67,7 +67,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         workspaceRoot: { type: 'string', description: 'Workspace directory path (default: cwd)' },
-        preferredAgent: { type: 'string', enum: ['all', 'antigravity', 'claude', 'cursor', 'copilot'] },
+        preferredAgent: { type: 'string', enum: ['all', 'claude', 'cursor', 'copilot', 'codex', 'gemini', 'antigravity', 'windsurf', 'cline'] },
         maxStartupTokens: { type: 'number', description: 'Max startup token budget for CI mode' },
         disabledItemIds: {
           type: 'array',

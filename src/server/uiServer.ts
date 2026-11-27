@@ -34,11 +34,12 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
   res.end(body);
 }
 
-function isAllowedLocalOrigin(originHeader: string | undefined): boolean {
+/** Same-origin only: another app on a different localhost port must not drive writes. */
+function isAllowedLocalOrigin(originHeader: string | undefined, port: number | undefined): boolean {
   if (!originHeader) return true;
   try {
     const u = new URL(originHeader);
-    return u.hostname === '127.0.0.1' || u.hostname === 'localhost';
+    return (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && Number(u.port) === port;
   } catch {
     return false;
   }
@@ -88,6 +89,16 @@ export async function startUiServer(
     const host = (req.headers.host ?? '').toLowerCase();
     if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) {
       sendJson(res, 403, { error: 'Forbidden host' });
+      return;
+    }
+    // CSRF guard for every route (GETs scan arbitrary folders): browsers mark cross-site requests,
+    // and any Origin header must be this server. Non-browser clients send neither and pass.
+    const fetchSite = req.headers['sec-fetch-site'];
+    if (
+      (typeof fetchSite === 'string' && fetchSite !== 'same-origin' && fetchSite !== 'none') ||
+      !isAllowedLocalOrigin(req.headers.origin, port)
+    ) {
+      sendJson(res, 403, { error: 'Forbidden cross-site request' });
       return;
     }
 
@@ -144,7 +155,7 @@ export async function startUiServer(
     }
 
     if (req.method === 'POST' && reqUrl.pathname === '/api/split-apply') {
-      if (!isAllowedLocalOrigin(req.headers.origin)) {
+      if (!isAllowedLocalOrigin(req.headers.origin, req.socket.localPort)) {
         sendJson(res, 403, { error: 'Forbidden origin' });
         return;
       }
@@ -190,7 +201,7 @@ export async function startUiServer(
     }
 
     if (req.method === 'POST' && reqUrl.pathname === '/api/split-revert') {
-      if (!isAllowedLocalOrigin(req.headers.origin)) {
+      if (!isAllowedLocalOrigin(req.headers.origin, req.socket.localPort)) {
         sendJson(res, 403, { error: 'Forbidden origin' });
         return;
       }
@@ -205,7 +216,7 @@ export async function startUiServer(
           sendJson(res, 400, { error: 'Missing slug' });
           return;
         }
-        const reverted = revertSplitCandidate(ws, slug);
+        const reverted = revertSplitCandidate(ws, slug, body.force === true);
         const updatedReport = await scanEnvironmentAsync({
           workspaceRoot: ws,
           includeGlobal: defaultIncludeGlobal,
@@ -222,7 +233,7 @@ export async function startUiServer(
     }
 
     if (req.method === 'POST' && reqUrl.pathname === '/api/profile') {
-      if (!isAllowedLocalOrigin(req.headers.origin)) {
+      if (!isAllowedLocalOrigin(req.headers.origin, req.socket.localPort)) {
         sendJson(res, 403, { error: 'Forbidden origin' });
         return;
       }

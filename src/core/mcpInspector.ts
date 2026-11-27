@@ -41,6 +41,12 @@ function cacheKey(serverName: string, config: McpServerConfig, cwd: string): str
   return crypto.createHash('sha1').update(raw).digest('hex');
 }
 
+/** Server stderr often echoes keys ("invalid key sk-..."); keep only a short prefix of long token-like runs. */
+function redactTokens(text: string): string {
+  // Separators like / and . are excluded so file paths in error messages stay readable.
+  return text.replace(/[A-Za-z0-9_\-+=]{24,}/g, (m) => `${m.slice(0, 4)}…(${m.length} chars)`);
+}
+
 function measureTools(tools: Array<{ name?: unknown; description?: unknown; inputSchema?: unknown; _meta?: unknown }>): {
   tokens: number;
   info: McpToolInfo[];
@@ -255,7 +261,7 @@ function resolveCommandForPlatform(
           probed: false,
           startupTokens: 800,
           tools: [],
-          probeError: stderrBuf.trim() || `Exited with code ${code ?? 'unknown'}`,
+          probeError: redactTokens(stderrBuf.trim()) || `Exited with code ${code ?? 'unknown'}`,
         });
       }
     });

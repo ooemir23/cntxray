@@ -5,11 +5,15 @@ export interface ModelPricing {
   cachedPer1M: number;
 }
 
+// Input list prices in USD per 1M tokens. Claude rows: Anthropic first-party rates as of 2026-11
+// (Opus 5.5, Sonnet 5.5, Haiku 5.5). Other providers' rows are not re-verified; check their pricing pages.
 export const MODEL_PRICING: ModelPricing[] = [
+  { id: 'claude-opus', label: 'Claude Opus 5.5', uncachedPer1M: 4.0, cachedPer1M: 0.2 },
+  { id: 'claude-sonnet', label: 'Claude Sonnet 5.5', uncachedPer1M: 2.0, cachedPer1M: 0.1 },
+  // shortcut: Haiku 5.5 cache-read price assumed at the usual 0.1x of input; confirm on the pricing page.
+  { id: 'claude-haiku', label: 'Claude Haiku 5.5', uncachedPer1M: 0.1, cachedPer1M: 0.01 },
   { id: 'gemini-pro', label: 'Gemini Pro', uncachedPer1M: 1.25, cachedPer1M: 0.31 },
   { id: 'gemini-flash', label: 'Gemini Flash', uncachedPer1M: 0.15, cachedPer1M: 0.0375 },
-  { id: 'claude-sonnet', label: 'Claude Sonnet', uncachedPer1M: 3.0, cachedPer1M: 0.3 },
-  { id: 'claude-opus', label: 'Claude Opus', uncachedPer1M: 15.0, cachedPer1M: 1.5 },
   { id: 'gpt-4.1', label: 'GPT-4.1', uncachedPer1M: 2.0, cachedPer1M: 0.5 },
 ];
 

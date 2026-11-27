@@ -557,10 +557,35 @@ export function findSplitCandidates(
   return candidates.sort((a, b) => b.savedPerTurn - a.savedPerTurn);
 }
 
+/** realpath of the deepest existing ancestor, so a symlinked folder can't point writes outside the workspace. */
+function realpathExisting(p: string): string {
+  let cur = p;
+  const rest: string[] = [];
+  while (!fs.existsSync(cur)) {
+    // existsSync is false for a dangling symlink, and writing would follow it outside the workspace.
+    let dangling = false;
+    try {
+      dangling = fs.lstatSync(cur).isSymbolicLink();
+    } catch {
+      // truly missing: keep walking up
+    }
+    if (dangling) throw new Error(`Refusing to write through a dangling symbolic link: ${cur}`);
+    const parent = path.dirname(cur);
+    if (parent === cur) return p;
+    rest.unshift(path.basename(cur));
+    cur = parent;
+  }
+  try {
+    return path.join(fs.realpathSync(cur), ...rest);
+  } catch {
+    return p;
+  }
+}
+
 function assertInsideWorkspace(workspaceRoot: string, targetPath: string): string {
   const resolvedRoot = path.resolve(workspaceRoot);
   const resolvedTarget = path.resolve(targetPath);
-  const rel = path.relative(resolvedRoot, resolvedTarget);
+  const rel = path.relative(realpathExisting(resolvedRoot), realpathExisting(resolvedTarget));
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new Error(`Refusing path outside workspace root: ${targetPath}`);
   }
@@ -572,6 +597,8 @@ interface StoredSplitBackup {
   sourceRelativePath: string;
   targetSkillRelativePath: string;
   originalRuleContent: string;
+  /** Rule content right after the split; revert refuses to clobber later edits unless forced. */
+  appliedRuleContent?: string;
   createdAt: string;
 }
 
@@ -639,6 +666,7 @@ export function applySplitCandidate(
     sourceRelativePath: candidate.sourceRelativePath,
     targetSkillRelativePath: candidate.targetSkillRelativePath,
     originalRuleContent,
+    appliedRuleContent: candidate.updatedRuleContent,
     createdAt: new Date().toISOString(),
   };
   fs.mkdirSync(path.dirname(backupPath), { recursive: true });
@@ -654,9 +682,27 @@ export function applySplitCandidate(
   };
 }
 
+/**
+ * Backups live in the repo, so a cloned repo can plant one. Only accept the exact shape
+ * applySplitCandidate writes: a rule file as source and this slug's SKILL.md as target.
+ */
+function assertTrustedBackup(b: StoredSplitBackup, slug: string): void {
+  const src = String(b.sourceRelativePath ?? '').replace(/\\/g, '/');
+  const tgt = String(b.targetSkillRelativePath ?? '').replace(/\\/g, '/');
+  const ok =
+    b.slug === slug &&
+    typeof b.originalRuleContent === 'string' &&
+    typeof b.appliedRuleContent === 'string' &&
+    /\.(md|mdc|txt)$/i.test(src) &&
+    !/(^|\/)\.git(\/|$)/i.test(src) &&
+    new RegExp(`^(\\.claude|\\.agents)/skills/${slug}/SKILL\\.md$`).test(tgt);
+  if (!ok) throw new Error(`Refusing untrusted or malformed split backup: ${slug}`);
+}
+
 export function revertSplitCandidate(
   workspaceRoot: string,
   slug: string,
+  force = false,
 ): { sourceRelativePath: string; targetSkillRelativePath: string } {
   if (!/^[a-z0-9_-]+$/i.test(slug)) {
     throw new Error(`Invalid backup slug: ${slug}`);
@@ -670,6 +716,7 @@ export function revertSplitCandidate(
   }
 
   const parsed = JSON.parse(fs.readFileSync(backupPath, 'utf8')) as StoredSplitBackup;
+  assertTrustedBackup(parsed, slug);
   const safeSource = assertInsideWorkspace(
     workspaceRoot,
     path.join(workspaceRoot, parsed.sourceRelativePath),
@@ -678,6 +725,15 @@ export function revertSplitCandidate(
     workspaceRoot,
     path.join(workspaceRoot, parsed.targetSkillRelativePath),
   );
+
+  if (!force && parsed.appliedRuleContent !== undefined && fs.existsSync(safeSource)) {
+    const current = fs.readFileSync(safeSource, 'utf8');
+    if (current !== parsed.appliedRuleContent) {
+      throw new Error(
+        `${parsed.sourceRelativePath} was edited after the split; reverting would discard those edits. Retry with force to overwrite.`,
+      );
+    }
+  }
 
   fs.mkdirSync(path.dirname(safeSource), { recursive: true });
   fs.writeFileSync(safeSource, parsed.originalRuleContent, 'utf8');

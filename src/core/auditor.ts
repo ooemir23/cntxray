@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { findCrossAgentInconsistencies, findRuleConflicts, findVolatileRuleContent } from './ruleInsights.js';
 import type {
   AttentionMetrics,
   ContextItem,
   Diagnostic,
+  MeasuredUsage,
   StackProfile,
   TelemetrySummary,
 } from '../types.js';
@@ -14,6 +16,9 @@ export interface ParseIssue {
   format: 'jsonc' | 'yaml';
   reason: string;
 }
+
+// antigravity.google/docs/rules: aggregate budget for global + always_on rules.
+const ANTIGRAVITY_RULE_BUDGET = 20_000;
 
 function safeRead(filePath: string): string | null {
   try {
@@ -177,10 +182,10 @@ function isPlaceholderSecret(val: string): boolean {
   );
 }
 
+/** Reveals only a short prefix and the length, so reports never carry enough of a secret to use it. */
 function maskSecret(raw: string): string {
   const clean = raw.trim();
-  if (clean.length <= 10) return `${clean.slice(0, 3)}***`;
-  return `${clean.slice(0, 6)}...${clean.slice(-4)}`;
+  return `${clean.slice(0, Math.min(4, Math.floor(clean.length / 4)))}…(${clean.length} chars)`;
 }
 
 function findSecretsInText(content: string): string[] {
@@ -238,6 +243,7 @@ export function auditScan(
   attention?: AttentionMetrics,
   telemetry?: TelemetrySummary,
   parseIssues: ParseIssue[] = [],
+  measured?: MeasuredUsage,
 ): { diagnostics: Diagnostic[]; healthScore: number; grade: string } {
   const diagnostics: Diagnostic[] = [];
   let diagIdx = 1;
@@ -255,7 +261,7 @@ export function auditScan(
       if (!overlaps) {
         const stackStr = stack.detected.join(', ');
         const domainStr = item.domainTags.join(', ');
-        const savingsStr = item.startupTokens.toLocaleString();
+        const savingsStr = item.startupTokens.toLocaleString('en-US');
         diagnostics.push({
           id: nextId(),
           code: 'STACK_MISMATCH',
@@ -305,18 +311,23 @@ export function auditScan(
     if (!item.enabled || !item.meta?.truncatedBytes || item.meta.truncatedBytes <= 0) continue;
     const tb = item.meta.truncatedBytes;
     const tl = item.meta.truncatedLines ?? 0;
+    const capLens = item.meta.truncatedLens;
+    const cap = item.meta.truncatedCapBytes ?? 24_000;
+    const who = capLens ? `${capLens}'s ` : '';
     diagnostics.push({
       id: nextId(),
       code: 'RULE_TRUNCATED',
       severity: 'error',
-      title: `Silent 24 KB truncation in ${item.name}`,
-      message: `${item.name} exceeds the 24 KB rule cap by ${tb.toLocaleString()} bytes (~${tl} trailing lines are silently ignored).`,
+      title: `Silent truncation in ${item.name} (${who}${cap.toLocaleString('en-US')}-byte cap)`,
+      message: `${item.name} exceeds ${who}${cap.toLocaleString('en-US')}-byte rule cap by ${tb.toLocaleString('en-US')} bytes (~${tl} trailing lines are silently ignored).`,
       filePath: item.path,
+      // A lens-only cap (e.g. Antigravity on a shared AGENTS.md) concerns only that lens.
+      lenses: capLens ? [capLens] : undefined,
       estimatedSavingsPerTurn: Math.round(item.startupTokens * 0.4),
       suggestion: 'Move lower sections into progressive-disclosure SKILL.md files so critical rules are never cut off.',
       params: {
         name: item.name,
-        truncatedBytes: tb.toLocaleString(),
+        truncatedBytes: tb.toLocaleString('en-US'),
         truncatedLines: tl,
       },
     });
@@ -345,16 +356,16 @@ export function auditScan(
         code: 'BLOATED_RULE_FILE',
         severity: 'error',
         title: `Severely bloated rule file: ${rule.name}`,
-        message: `${rule.name} consumes ${rule.startupTokens.toLocaleString()} tokens (${rule.lines} lines, ${rule.bytes.toLocaleString()} bytes) on every single turn.`,
+        message: `${rule.name} consumes ${rule.startupTokens.toLocaleString('en-US')} tokens (${rule.lines} lines, ${rule.bytes.toLocaleString('en-US')} bytes) on every single turn.`,
         filePath: rule.path,
         estimatedSavingsPerTurn: Math.round(rule.startupTokens * 0.6),
         suggestion: 'Split topic-specific sections into on-demand SKILL.md files using the Rule Splitter.',
         params: {
           variant: 'severe',
           name: rule.name,
-          tokens: rule.startupTokens.toLocaleString(),
+          tokens: rule.startupTokens.toLocaleString('en-US'),
           lines: rule.lines,
-          bytes: rule.bytes.toLocaleString(),
+          bytes: rule.bytes.toLocaleString('en-US'),
         },
       });
     } else if (rule.startupTokens > 1200 || rule.lines > 120) {
@@ -363,13 +374,13 @@ export function auditScan(
         code: 'BLOATED_RULE_FILE',
         severity: 'warn',
         title: `Large always-on rule file: ${rule.name}`,
-        message: `${rule.name} consumes ${rule.startupTokens.toLocaleString()} tokens (${rule.lines} lines) on every turn.`,
+        message: `${rule.name} consumes ${rule.startupTokens.toLocaleString('en-US')} tokens (${rule.lines} lines) on every turn.`,
         filePath: rule.path,
         estimatedSavingsPerTurn: Math.round(rule.startupTokens * 0.45),
         suggestion: 'Move detailed runbooks or checklists into on-demand SKILL.md modules.',
         params: {
           name: rule.name,
-          tokens: rule.startupTokens.toLocaleString(),
+          tokens: rule.startupTokens.toLocaleString('en-US'),
           lines: rule.lines,
         },
       });
@@ -437,17 +448,12 @@ export function auditScan(
   }
 
   // 5. Cross-agent conflict detection
-  const pmMentions: Array<{ pm: string; file: string; path: string }> = [];
   const alwaysTopics = new Map<string, { file: string; path: string }>();
   const neverTopics = new Map<string, { file: string; path: string }>();
 
   for (const { item, content } of ruleContents) {
     const clean = stripFencedCode(content);
-    const pmRe = /\b(?:always\s+use|use|prefer|strictly\s+use)\s+(pnpm|npm|yarn|bun)\b/gi;
     let m: RegExpExecArray | null;
-    while ((m = pmRe.exec(clean)) !== null) {
-      pmMentions.push({ pm: m[1].toLowerCase(), file: item.name, path: item.path });
-    }
 
     const alwaysRe = /\balways\s+(?:use|enable|require)\s+([a-z0-9_-]{3,30})\b/gi;
     while ((m = alwaysRe.exec(clean)) !== null) {
@@ -460,23 +466,21 @@ export function auditScan(
     }
   }
 
-  const distinctPms = [...new Set(pmMentions.map((p) => p.pm))];
-  if (distinctPms.length > 1) {
-    const pmsStr = distinctPms.join(' vs ');
-    const detail = pmMentions.map((p) => `${p.file}: "${p.pm}"`).join(' vs ');
+  // Package manager / test runner / language told differently to agents that never load each other's files.
+  // (Same-agent contradictions are RULE_CONFLICT.)
+  for (const c of findCrossAgentInconsistencies(items)) {
+    const detail = `${c.a.item.name}: "${c.a.option}" vs ${c.b.item.name}: "${c.b.option}"`;
     diagnostics.push({
       id: nextId(),
       code: 'CROSS_AGENT_CONFLICT',
-      severity: 'error',
-      title: `Package manager conflict across rules (${pmsStr})`,
-      message: `Conflicting package manager directives found: ${detail}.`,
-      filePath: pmMentions[0]?.path,
-      suggestion: 'Standardize on one package manager across AGENTS.md / CLAUDE.md / GEMINI.md.',
-      params: {
-        variant: 'pm',
-        pms: pmsStr,
-        detail,
-      },
+      severity: 'warn',
+      title: `Agents get different ${c.axis} instructions (${c.a.option} vs ${c.b.option})`,
+      message: `Different agents are told different things: ${detail}. A team using both agents gets inconsistent changes.`,
+      filePath: c.b.item.path,
+      line: c.b.line,
+      suggestion: 'Put the shared convention in AGENTS.md (or import one file from the others) so every agent gets the same answer.',
+      params: { variant: c.axis === 'package-manager' ? 'pm' : 'axis', pms: `${c.a.option} vs ${c.b.option}`, detail, axis: c.axis },
+      lenses: [...new Set([...(c.a.item.lenses ?? []), ...(c.b.item.lenses ?? [])])],
     });
   }
 
@@ -556,14 +560,14 @@ export function auditScan(
       code: 'MCP_SCHEMA_BLOAT',
       severity: item.startupTokens >= 8000 ? 'error' : 'warn',
       title: `Heavy MCP tool schema load: ${item.name}`,
-      message: `${item.name} exposes ${toolCount} tools consuming ${item.startupTokens.toLocaleString()} tokens/turn (${topTools}).`,
+      message: `${item.name} exposes ${toolCount} tools consuming ${item.startupTokens.toLocaleString('en-US')} tokens/turn (${topTools}).`,
       filePath: item.path,
       estimatedSavingsPerTurn: item.startupTokens,
       suggestion: 'Disable unused MCP servers in this workspace or split heavy servers into project profiles.',
       params: {
         name: item.name,
         toolCount,
-        tokens: item.startupTokens.toLocaleString(),
+        tokens: item.startupTokens.toLocaleString('en-US'),
         topTools,
       },
     });
@@ -665,7 +669,7 @@ export function auditScan(
           code: 'UNUSED_HIGH_COST_ITEM',
           severity: 'warn',
           title: `Unused high-cost item: "${item.name}"`,
-          message: `Active item "${item.name}" costs ${item.startupTokens.toLocaleString()} tok/turn but had 0 hits across ${telemetry.sessionsScanned} scanned local sessions.`,
+          message: `Active item "${item.name}" costs ${item.startupTokens.toLocaleString('en-US')} tok/turn but had 0 hits across ${telemetry.sessionsScanned} scanned local sessions.`,
           filePath: item.path,
           estimatedSavingsPerTurn: item.startupTokens,
           suggestion: `Disable "${item.name}" by default and enable it only for sessions that actually need it.`,
@@ -674,7 +678,7 @@ export function auditScan(
             : undefined,
           params: {
             name: item.name,
-            tokens: item.startupTokens.toLocaleString(),
+            tokens: item.startupTokens.toLocaleString('en-US'),
             sessions: telemetry.sessionsScanned,
           },
         });
@@ -759,6 +763,86 @@ export function auditScan(
         tools: toolsStr,
         detail: detailStr,
       },
+    });
+  }
+
+  // 14. Contradicting directives loaded into the same agent
+  for (const c of findRuleConflicts(items)) {
+    const where = (d: typeof c.a) => `${d.item.name}:${d.line}`;
+    diagnostics.push({
+      id: nextId(),
+      code: 'RULE_CONFLICT',
+      severity: 'warn',
+      title: `Conflicting rules (${c.axis}): ${c.a.option} vs ${c.b.option}`,
+      message: `${where(c.a)} says "${c.a.text}" but ${where(c.b)} says "${c.b.text}". The agent gets both and follows either one unpredictably.`,
+      filePath: c.a.item.path,
+      line: c.a.line,
+      suggestion: 'Keep one instruction and delete the other, or scope one of them to the subdirectory where it applies.',
+      params: { axis: c.axis, optionA: c.a.option, optionB: c.b.option, whereA: where(c.a), whereB: where(c.b), textA: c.a.text, textB: c.b.text },
+    });
+  }
+
+  // 15. Content that changes between sessions inside always-on rules (prompt cache churn)
+  for (const v of findVolatileRuleContent(items)) {
+    const where = v.line ? `${v.item.name}:${v.line}` : v.item.name;
+    diagnostics.push({
+      id: nextId(),
+      code: 'VOLATILE_RULE_CONTENT',
+      severity: 'info',
+      title: `Changing content in always-on rule: ${where}`,
+      message: `${where} contains a ${v.label} ("${v.sample}"). Each change rewrites the cached prompt prefix, so the next sessions pay a cache write (~1.25x input price) instead of a cache read (~0.1x).`,
+      filePath: v.item.path,
+      line: v.line,
+      suggestion: 'Move status, dates and progress notes out of always-on rules (e.g. into a skill or a file the agent reads on demand).',
+      params: { where, label: v.label, sample: v.sample },
+    });
+  }
+
+  // 17. Rule files the owning agent silently skips (wrong extension, missing frontmatter)
+  for (const item of items) {
+    const reason = item.meta?.ignoredReason;
+    if (!reason) continue;
+    diagnostics.push({
+      id: nextId(),
+      code: 'RULE_IGNORED',
+      severity: 'warn',
+      title: `Rule file is silently ignored: ${item.name}`,
+      message: `${item.name} is never loaded. ${reason}.`,
+      filePath: item.path,
+      suggestion: reason,
+      params: { name: item.name, reason },
+    });
+  }
+
+  // 18. Antigravity demotes the largest always-on rules once they exceed a 20,000-token aggregate budget
+  const agRules = items.filter(
+    (i) => i.enabled && i.category === 'rule' && i.startupTokens > 0 && i.lenses?.includes('antigravity'),
+  );
+  const agTotal = agRules.reduce((acc, i) => acc + (i.lensStartupTokens?.antigravity ?? i.startupTokens), 0);
+  if (agTotal > ANTIGRAVITY_RULE_BUDGET) {
+    diagnostics.push({
+      id: nextId(),
+      code: 'RULE_BUDGET_EXCEEDED',
+      severity: 'warn',
+      title: `Antigravity rule budget exceeded: ${agTotal.toLocaleString('en-US')} / ${ANTIGRAVITY_RULE_BUDGET.toLocaleString('en-US')} tokens`,
+      message: `Always-on rules for Antigravity total ${agTotal.toLocaleString('en-US')} tokens; above ${ANTIGRAVITY_RULE_BUDGET.toLocaleString('en-US')} it replaces the largest files with pointers the agent must read on demand, so those rules are no longer always applied.`,
+      suggestion: 'Split the largest rules into model_decision rules or skills so the ones that must always apply stay under the budget.',
+      params: { total: agTotal.toLocaleString('en-US'), budget: ANTIGRAVITY_RULE_BUDGET.toLocaleString('en-US') },
+      lenses: ['antigravity'],
+    });
+  }
+
+  // 16. Real prompt cache hit ratio from the agent's own transcripts
+  if (measured && measured.sessions >= 3 && measured.cacheHitRatio < 0.6) {
+    const pct = Math.round(measured.cacheHitRatio * 100);
+    diagnostics.push({
+      id: nextId(),
+      code: 'CACHE_HIT_LOW',
+      severity: 'warn',
+      title: `Low prompt cache hit ratio: ${pct}%`,
+      message: `Across ${measured.sessions} recent Claude Code sessions in this workspace only ${pct}% of prompt tokens were served from cache; healthy agent sessions are usually above 80%.`,
+      suggestion: 'Look for VOLATILE_RULE_CONTENT findings, MCP servers that connect late or change their tool list, and hooks that inject changing text at session start.',
+      params: { pct, sessions: measured.sessions },
     });
   }
 

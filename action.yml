@@ -1,0 +1,139 @@
+name: CntXRay Context Budget
+description: Measure the startup context AI coding agents load (CLAUDE.md, AGENTS.md, rules, skills, MCP) and report what a pull request changes.
+author: CntXRay
+branding:
+  icon: eye
+  color: purple
+
+inputs:
+  agent:
+    description: Agent lens to budget (all, claude, cursor, copilot, codex, gemini, antigravity, windsurf, cline).
+    default: all
+  max-tokens:
+    description: Fail when startup tokens/turn exceed this number (falls back to maxStartupTokens in .cntxray.json).
+    default: ''
+  max-increase:
+    description: On pull requests, fail when the PR grows startup tokens/turn by more than this number.
+    default: ''
+  comment:
+    description: Post (and keep updating) one PR comment with the report. Needs `pull-requests: write`.
+    default: 'true'
+  working-directory:
+    description: Folder to scan, relative to the repository root.
+    default: '.'
+
+outputs:
+  delta:
+    description: Startup tokens/turn change vs. the PR base (empty outside pull requests).
+    value: ${{ steps.head.outputs.delta }}
+  status:
+    description: 0 = pass, 1 = budget or new error findings, 2 = tool or argument error.
+    value: ${{ steps.head.outputs.status }}
+  report-path:
+    description: Path of the Markdown report.
+    value: ${{ steps.head.outputs.report-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check Node.js
+      id: node
+      shell: bash
+      run: |
+        major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
+        echo "ok=$([ "$major" -ge 20 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+    # Only install Node when the runner lacks a usable one, so the caller's Node version is left alone.
+    - if: steps.node.outputs.ok != 'true'
+      uses: actions/setup-node@v4
+      with:
+        node-version: 22
+
+    - name: Build CntXRay
+      shell: bash
+      run: |
+        cd "$GITHUB_ACTION_PATH"
+        npm ci --ignore-scripts --no-audit --no-fund
+        npm run build
+
+    # Inputs reach the shell only through env vars, never ${{ }} inside scripts (injection-safe).
+    # Neither scan probes MCP servers, so PR code never gets to run commands.
+    - name: Scan PR base
+      if: github.event_name == 'pull_request'
+      shell: bash
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        WORKDIR: ${{ inputs.working-directory }}
+      run: |
+        rm -f "$RUNNER_TEMP/cntxray-base.json"
+        # Use the PR's real base commit; fetch it only if missing, so a full clone stays full.
+        git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+        git worktree add --detach "$RUNNER_TEMP/cntxray-base" "$BASE_SHA"
+        target="$RUNNER_TEMP/cntxray-base/$WORKDIR"
+        # A folder added by this PR has no base: compare against an empty one.
+        [ -d "$target" ] || { target="$RUNNER_TEMP/cntxray-empty"; mkdir -p "$target"; }
+        node "$GITHUB_ACTION_PATH/dist/src/cli.js" "$target" --no-global --no-mcp-probe --json > "$RUNNER_TEMP/cntxray-base.json"
+
+    - name: Scan head
+      id: head
+      shell: bash
+      env:
+        AGENT: ${{ inputs.agent }}
+        MAX_TOKENS: ${{ inputs.max-tokens }}
+        MAX_INCREASE: ${{ inputs.max-increase }}
+        WORKDIR: ${{ inputs.working-directory }}
+        IS_PR: ${{ github.event_name == 'pull_request' }}
+      run: |
+        report="$RUNNER_TEMP/cntxray.md"
+        args=("$WORKDIR" --ci --no-global --no-mcp-probe --agent "$AGENT")
+        [ -n "$MAX_TOKENS" ] && args+=(--max-tokens "$MAX_TOKENS")
+        if [ "$IS_PR" = "true" ] && [ -f "$RUNNER_TEMP/cntxray-base.json" ]; then
+          args+=(--baseline "$RUNNER_TEMP/cntxray-base.json")
+          [ -n "$MAX_INCREASE" ] && args+=(--max-increase "$MAX_INCREASE")
+        fi
+        # Inline annotations on the offending rule lines (printed to stdout, parsed by the runner).
+        node "$GITHUB_ACTION_PATH/dist/src/cli.js" "$WORKDIR" --annotations --no-global --no-mcp-probe --agent "$AGENT" || true
+        status=0
+        node "$GITHUB_ACTION_PATH/dist/src/cli.js" "${args[@]}" > "$report" 2> "$RUNNER_TEMP/cntxray.err" || status=$?
+        if [ "$status" -eq 2 ] || [ ! -s "$report" ]; then
+          { echo '<!-- cntxray-report -->'; echo '## CntXRay could not run'; echo; echo '```'; cat "$RUNNER_TEMP/cntxray.err"; echo '```'; } > "$report"
+        fi
+        cat "$report" >> "$GITHUB_STEP_SUMMARY"
+        delta=$(grep -oE '^\*\*[+-]?[0-9,]+ tokens/turn' "$report" | head -1 | tr -d '*,' | cut -d' ' -f1 || true)
+        {
+          echo "delta=$delta"
+          echo "status=$status"
+          echo "report-path=$report"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Comment on PR
+      if: inputs.comment == 'true' && github.event_name == 'pull_request'
+      continue-on-error: true # fork PRs get a read-only token; see the job log if the comment is missing
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR: ${{ github.event.pull_request.number }}
+        REPO: ${{ github.repository }}
+        REPORT: ${{ steps.head.outputs.report-path }}
+      run: |
+        # GitHub caps comment bodies at 65,536 characters.
+        head -c 60000 "$REPORT" > "$RUNNER_TEMP/cntxray-comment.md"
+        # Only update a comment this workflow's bot wrote; anyone can paste the marker.
+        id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+          --jq '.[] | select(.user.login == "github-actions[bot]") | select(.body | startswith("<!-- cntxray-report -->")) | .id' | head -1)
+        if [ -n "$id" ]; then
+          gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@"$RUNNER_TEMP/cntxray-comment.md" > /dev/null
+        else
+          gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@"$RUNNER_TEMP/cntxray-comment.md" > /dev/null
+        fi
+
+    - name: Cleanup base worktree
+      if: always()
+      shell: bash
+      run: git worktree remove --force "$RUNNER_TEMP/cntxray-base" 2>/dev/null || true
+
+    - name: Enforce budget
+      shell: bash
+      env:
+        STATUS: ${{ steps.head.outputs.status }}
+      run: exit "${STATUS:-0}"

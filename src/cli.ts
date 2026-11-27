@@ -2,10 +2,14 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { diffReports } from './core/baseline.js';
 import { scanEnvironmentAsync } from './core/scanner.js';
-import { formatCiMarkdown } from './formatters/ci.js';
+import type { ScanReport } from './types.js';
+import { ciFailures, formatCiMarkdown, formatGithubAnnotations } from './formatters/ci.js';
 import { formatTerminalReport } from './formatters/terminal.js';
-import { resolveLocale } from './i18n/index.js';
+import { getAvailableLocales, resolveLocale } from './i18n/index.js';
+import { LENSES } from './core/lenses.js';
+import { validateProfileFile } from './core/profile.js';
 import { startMcpServer } from './mcp/mcpServer.js';
 import { startUiServer } from './server/uiServer.js';
 import { renderDashboardHtml } from './server/uiTemplate.js';
@@ -25,15 +29,19 @@ Options:
   --port <n>                    UI server port (default: 4317, auto-fallback if busy)
   --no-open                     Do not automatically open the browser in UI mode
   --lang <code>                 Output language (en, tr; default: en)
-  --agent <lens>                Agent lens (all, antigravity, claude, cursor, copilot)
+  --agent <lens>                Agent lens (all, claude, cursor, copilot, codex, gemini, antigravity, windsurf, cline)
   --no-mcp-probe                Skip live stdio MCP tools/list introspection
   --trust-workspace             Also spawn MCP servers declared in the workspace (.mcp.json etc.).
                                 Off by default: never use on repos you did not write
   --json                        Output raw JSON ScanReport
   --html <file>                 Export standalone offline HTML report
-  --ci                          Output CI Markdown summary & exit 1 on errors/budget overflow
-  --max-tokens <n>              Startup token budget limit for --ci mode (falls back to .cntxray.json)
+  --ci                          CI Markdown summary. Exit 1 on new errors/budget overflow, 2 on tool or argument errors
+  --max-tokens <n>              Startup token budget for --ci (falls back to .cntxray.json budgets[lens], then maxStartupTokens)
+  --annotations                 Print GitHub Actions ::warning/::error lines that annotate the offending rule lines
   --turns <n>                   Session turns for cost projection (default: 30)
+  --window <n>                  Context window for % and compaction math (e.g. 200k, 1m; default 200k)
+  --baseline <report.json>      Compare against an earlier --json report (e.g. from the PR base branch)
+  --max-increase <n>            With --ci and --baseline: fail if startup tokens grow by more than n
   --no-global                   Skip global ~/.gemini, ~/.claude, ~/.cursor configs
   -h, --help                    Show help
   -v, --version                 Show version
@@ -73,11 +81,41 @@ interface ParsedArgs {
   json: boolean;
   htmlFile?: string;
   ci: boolean;
+  annotations: boolean;
   maxTokens?: number;
   turns: number;
+  window?: number;
+  baselineFile?: string;
+  maxIncrease?: number;
   includeGlobal: boolean;
   help: boolean;
   version: boolean;
+  /** Invalid values are errors (exit 2), never silently ignored: a typo must not disable a CI gate. */
+  errors: string[];
+}
+
+/** Accepts 200000, 200k or 1m. */
+function parseTokenCount(raw: string): number | undefined {
+  const m = /^(\d+(?:\.\d+)?)\s*([km]?)$/i.exec(raw.trim());
+  if (!m) return undefined;
+  const mult = m[2].toLowerCase() === 'm' ? 1_000_000 : m[2].toLowerCase() === 'k' ? 1_000 : 1;
+  return Math.round(Number(m[1]) * mult);
+}
+
+function nonNegative(raw: string, flag: string, errors: string[]): number | undefined {
+  const n = Number(raw);
+  if (raw.trim() !== '' && Number.isFinite(n) && n >= 0) return n;
+  errors.push(`${flag}: expected a non-negative number, got "${raw}"`);
+  return undefined;
+}
+
+function loadBaseline(file: string): ScanReport {
+  const raw = fs.readFileSync(path.resolve(file), 'utf8').replace(/^\uFEFF/, '');
+  const parsed = JSON.parse(raw) as Partial<ScanReport>;
+  if (!parsed || !Array.isArray(parsed.items) || !Array.isArray(parsed.diagnostics) || typeof parsed.agentLenses !== 'object' || !parsed.agentLenses) {
+    throw new Error(`Not a CntXRay --json report: ${file}`);
+  }
+  return parsed as ScanReport;
 }
 
 function parseCliArgs(argv: string[]): ParsedArgs {
@@ -93,10 +131,12 @@ function parseCliArgs(argv: string[]): ParsedArgs {
     trustWorkspace: false,
     json: false,
     ci: false,
+    annotations: false,
     turns: 30,
     includeGlobal: true,
     help: false,
     version: false,
+    errors: [],
   };
 
   const positionals: string[] = [];
@@ -116,25 +156,43 @@ function parseCliArgs(argv: string[]): ParsedArgs {
       args.trustWorkspace = true;
     } else if (a === '--json') {
       args.json = true;
+    } else if (a === '--annotations') {
+      args.annotations = true;
     } else if (a === '--ci') {
       args.ci = true;
     } else if (a === '--no-global') {
       args.includeGlobal = false;
     } else if (a === '--lang' && i + 1 < argv.length) {
-      args.lang = resolveLocale(argv[++i]);
+      const code = argv[++i].toLowerCase();
+      if (getAvailableLocales().some((l) => l.code === code)) args.lang = resolveLocale(code);
+      else args.errors.push(`--lang: unknown language "${code}" (available: ${getAvailableLocales().map((l) => l.code).join(', ')})`);
     } else if (a === '--agent' && i + 1 < argv.length) {
-      args.agentLens = argv[++i].toLowerCase();
+      const lens = argv[++i].toLowerCase();
+      if ((LENSES as readonly string[]).includes(lens)) args.agentLens = lens;
+      else args.errors.push(`--agent: unknown lens "${lens}" (use one of: ${LENSES.join(', ')})`);
     } else if (a === '--port' && i + 1 < argv.length) {
-      args.port = Number(argv[++i]) || 4317;
+      const p = Number(argv[++i]);
+      if (Number.isInteger(p) && p >= 0 && p <= 65535) args.port = p;
+      else args.errors.push('--port: expected an integer 0-65535');
     } else if (a === '--html' && i + 1 < argv.length) {
       args.htmlFile = argv[++i];
     } else if (a === '--max-tokens' && i + 1 < argv.length) {
-      const n = Number(argv[++i]);
-      if (!Number.isNaN(n) && n >= 0) args.maxTokens = n;
+      args.maxTokens = nonNegative(argv[++i], '--max-tokens', args.errors);
+    } else if (a === '--window' && i + 1 < argv.length) {
+      const w = parseTokenCount(argv[++i]);
+      if (w !== undefined && w > 0) args.window = w;
+      else args.errors.push('--window: expected a token count like 200000, 200k or 1m');
+    } else if (a === '--baseline' && i + 1 < argv.length) {
+      args.baselineFile = argv[++i];
+    } else if (a === '--max-increase' && i + 1 < argv.length) {
+      args.maxIncrease = nonNegative(argv[++i], '--max-increase', args.errors);
     } else if (a === '--turns' && i + 1 < argv.length) {
       const n = Number(argv[++i]);
-      if (!Number.isNaN(n) && n > 0) args.turns = n;
-    } else if (!a.startsWith('-')) {
+      if (Number.isFinite(n) && n > 0) args.turns = n;
+      else args.errors.push('--turns: expected a positive number');
+    } else if (a.startsWith('-')) {
+      args.errors.push(`Unknown or incomplete option: ${a}`);
+    } else {
       positionals.push(a);
     }
   }
@@ -163,6 +221,15 @@ async function main(): Promise<void> {
     console.log(VERSION);
     return;
   }
+  if (opts.annotations && (opts.ci || opts.json)) {
+    opts.errors.push('--annotations prints only GitHub annotations; run it separately from --ci/--json');
+  }
+  if (opts.errors.length > 0) {
+    for (const e of opts.errors) console.error(`Error: ${e}`);
+    console.error('Run cntxray --help for usage.');
+    process.exitCode = 2;
+    return;
+  }
 
   const workspaceRoot = path.resolve(opts.targetPath);
 
@@ -173,7 +240,7 @@ async function main(): Promise<void> {
 
   if (!fs.existsSync(workspaceRoot)) {
     console.error(`Error: Target path does not exist: ${workspaceRoot}`);
-    process.exitCode = 1;
+    process.exitCode = 2;
     return;
   }
 
@@ -204,7 +271,11 @@ async function main(): Promise<void> {
     includeGlobal: opts.includeGlobal,
     probeMcp: opts.probeMcp,
     trustWorkspaceMcp: opts.trustWorkspace,
+    windowTokens: opts.window,
   });
+  const baseline = opts.baselineFile
+    ? diffReports(loadBaseline(opts.baselineFile), report, opts.agentLens)
+    : undefined;
 
   if (opts.htmlFile) {
     const outPath = path.resolve(opts.htmlFile);
@@ -216,6 +287,7 @@ async function main(): Promise<void> {
     );
     if (!opts.json && !opts.ci) {
       console.log(`Wrote standalone HTML report to ${outPath}`);
+      return;
     }
   }
 
@@ -224,15 +296,31 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (opts.annotations) {
+    console.log(formatGithubAnnotations(report, opts.agentLens));
+    return;
+  }
+
   if (opts.ci) {
-    const maxTokens = opts.maxTokens ?? report.profile?.maxStartupTokens;
+    // A broken or mistyped config must not silently remove the budget gate.
+    const profileErrors = validateProfileFile(workspaceRoot, [...LENSES]);
+    if (profileErrors.length > 0) {
+      for (const e of profileErrors) console.error(`Error: .cntxray.json: ${e}`);
+      process.exitCode = 2;
+      return;
+    }
+    const maxTokens = opts.maxTokens ?? report.profile?.budgets?.[opts.agentLens] ?? report.profile?.maxStartupTokens;
     console.log(
-      formatCiMarkdown(report, { maxTokens, turns: opts.turns }),
+      formatCiMarkdown(report, {
+        maxTokens,
+        turns: opts.turns,
+        lens: opts.agentLens,
+        baseline,
+        maxIncrease: opts.maxIncrease,
+      }),
     );
-    const hasErrors = report.diagnostics.some((d) => d.severity === 'error');
-    const budgetExceeded =
-      maxTokens !== undefined && report.summary.activeStartupTokens > maxTokens;
-    if (hasErrors || budgetExceeded) {
+    const f = ciFailures(report, { maxTokens, lens: opts.agentLens, baseline, maxIncrease: opts.maxIncrease });
+    if (f.errors > 0 || f.budgetExceeded || f.increaseExceeded) {
       process.exitCode = 1;
     }
     return;
@@ -248,6 +336,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exitCode = 1;
+  // Exit 2 = the tool itself failed, distinct from exit 1 = budget or findings failed.
+  console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+  process.exitCode = 2;
 });
