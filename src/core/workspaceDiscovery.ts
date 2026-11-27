@@ -54,9 +54,11 @@ function getIdeStoragePath(
   homeDir: string,
   appDataDir?: string,
 ): string {
+  if (appDataDir) {
+    return path.join(appDataDir, appName, 'User', 'globalStorage', 'storage.json');
+  }
   if (process.platform === 'win32') {
-    const base =
-      appDataDir ?? process.env.APPDATA ?? path.join(homeDir, 'AppData', 'Roaming');
+    const base = process.env.APPDATA ?? path.join(homeDir, 'AppData', 'Roaming');
     return path.join(base, appName, 'User', 'globalStorage', 'storage.json');
   }
   if (process.platform === 'darwin') {
