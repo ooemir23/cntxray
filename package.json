@@ -17,7 +17,7 @@
   "scripts": {
     "build": "tsc",
     "dev": "tsx src/cli.ts",
-    "test": "npm run build && node --test dist/tests/*.test.js"
+    "test": "npm run build && node -e \"const fs=require('fs'),cp=require('child_process');const files=fs.readdirSync('dist/tests').filter(f=>f.endsWith('.test.js')).map(f=>'dist/tests/'+f);process.exit(cp.spawnSync(process.execPath,['--test',...files],{stdio:'inherit'}).status??1);\""
   },
   "repository": {
     "type": "git",
